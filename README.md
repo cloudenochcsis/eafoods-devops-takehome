@@ -208,7 +208,7 @@ IAM roles:
 | orders-api execution role | ECS, when starting the task | pull from `eafoods/orders-api`, write to its own log group, read the one database secret |
 | notify-svc execution role | ECS, when starting the task | pull from `eafoods/notify-svc`, write to its own log group |
 | `eafoods-<environment>-github-deploy` | deploy and rollback workflows, only from the matching GitHub environment | check an image tag exists, register task definitions (not limited by family: staging and prod share one account, so separate accounts would be the real isolation), update its own two services, pass the two execution roles to ECS. Only the staging role may push images |
-| `eafoods-github-plan` | pull request plans | AWS managed `ReadOnlyAccess`, the lock objects of the staging and prod states, and read on the two database password secrets (plan refreshes them) |
+| `eafoods-github-plan` | pull request plans | AWS managed `ReadOnlyAccess`, plus the lock objects of the staging and prod states. It cannot read secret values: refreshing the write-only password secret only lists its version ids |
 
 Other points:
 

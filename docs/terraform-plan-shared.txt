@@ -137,26 +137,6 @@ Terraform will perform the following actions:
       + inline_policy (known after apply)
     }
 
-  # aws_iam_role_policy.github_plan_read_db_secret will be created
-  + resource "aws_iam_role_policy" "github_plan_read_db_secret" {
-      + id          = (known after apply)
-      + name        = "read-db-secret"
-      + name_prefix = (known after apply)
-      + policy      = jsonencode(
-            {
-              + Statement = [
-                  + {
-                      + Action   = "secretsmanager:GetSecretValue"
-                      + Effect   = "Allow"
-                      + Resource = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:eafoods-*-db-password-*"
-                    },
-                ]
-              + Version   = "2012-10-17"
-            }
-        )
-      + role        = (known after apply)
-    }
-
   # aws_iam_role_policy.github_plan_state_lock will be created
   + resource "aws_iam_role_policy" "github_plan_state_lock" {
       + id          = (known after apply)
@@ -258,7 +238,7 @@ Terraform will perform the following actions:
         }
     }
 
-Plan: 13 to add, 0 to change, 0 to destroy.
+Plan: 12 to add, 0 to change, 0 to destroy.
 
 Changes to Outputs:
   + ecr_repository_urls  = {
