@@ -54,8 +54,9 @@ jobs:
           for svc in orders-api notify-svc; do
             running=$(aws ecs describe-services --cluster "eafoods-$TF_ENV" --services "$svc" --query 'services[0].taskDefinition' --output text)
             aws ecs describe-task-definition --task-definition "$running" --query taskDefinition > "$svc.json"
-            # Remembered so orders-api can be put back if notify-svc fails later (see the last step).
+            # Remembered so the service can be put back if the release fails later (see the last step).
             if [ "$svc" = orders-api ]; then echo "PREV_ORDERS_ARN=$running" >> "$GITHUB_ENV"; fi
+            if [ "$svc" = notify-svc ]; then echo "PREV_NOTIFY_ARN=$running" >> "$GITHUB_ENV"; fi
           done
 
       - id: render-orders
@@ -95,13 +96,6 @@ jobs:
           NEW_ARN: ${{ steps.deploy-notify.outputs.task-definition-arn }}
         run: test "$(aws ecs describe-services --cluster "eafoods-$TF_ENV" --services notify-svc --query 'services[0].taskDefinition' --output text)" = "$NEW_ARN"
 
-      # The two services are released as a pair. If notify-svc failed after orders-api moved, move orders-api back.
-      - name: Put orders-api back if the release did not finish
-        if: failure() && inputs.put_back && steps.deploy-orders.outcome == 'success'
-        run: |
-          aws ecs update-service --cluster "eafoods-$TF_ENV" --service orders-api --task-definition "$PREV_ORDERS_ARN" > /dev/null
-          aws ecs wait services-stable --cluster "eafoods-$TF_ENV" --services orders-api
-
       # ECS saying "stable" is not proof: ask the app itself. APP_DOMAIN is a variable on each GitHub environment.
       # With zero tasks (first deploy after "terraform apply -var desired_count=0") there is nothing to ask, so only warn.
       - name: Smoke test through the load balancer
@@ -115,3 +109,14 @@ jobs:
           if [ -z "$APP_DOMAIN" ]; then echo "::warning::APP_DOMAIN is not set on this environment, smoke test skipped."; exit 0; fi
           curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "https://$APP_DOMAIN/orders" > /dev/null
           curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "https://$APP_DOMAIN/notify" > /dev/null
+
+      # The two services are released as a pair. If a later step failed, put back each service that had already moved.
+      - name: Put services back if the release did not finish
+        if: failure() && inputs.put_back
+        env:
+          ORDERS_MOVED: ${{ steps.deploy-orders.outcome == 'success' }}
+          NOTIFY_MOVED: ${{ steps.deploy-notify.outcome == 'success' }}
+        run: |
+          if [ "$ORDERS_MOVED" = true ]; then aws ecs update-service --cluster "eafoods-$TF_ENV" --service orders-api --task-definition "$PREV_ORDERS_ARN" > /dev/null; fi
+          if [ "$NOTIFY_MOVED" = true ]; then aws ecs update-service --cluster "eafoods-$TF_ENV" --service notify-svc --task-definition "$PREV_NOTIFY_ARN" > /dev/null; fi
+          aws ecs wait services-stable --cluster "eafoods-$TF_ENV" --services orders-api notify-svc
