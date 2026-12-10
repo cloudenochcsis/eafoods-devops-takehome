@@ -1,0 +1,105 @@
+name: CI
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  orders-api:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-only # throwaway database inside the CI job
+        ports: ["3306:3306"]
+        options: --health-cmd="mysqladmin ping -h 127.0.0.1 -pci-only" --health-interval=5s --health-retries=20
+    defaults:
+      run:
+        working-directory: apps/orders-api
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      # mysqlclient is compiled on install and needs the MySQL headers.
+      - run: sudo apt-get update && sudo apt-get install -y default-libmysqlclient-dev pkg-config
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      # No DB_HOST here, so settings.py falls back to SQLite.
+      - run: python manage.py test
+      # Same tests against real MySQL: checks the driver, TLS and the migration on the production engine.
+      - run: python manage.py test
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "3306"
+          DB_NAME: orders
+          DB_USER: root # the test runner creates its own test database, which needs root
+          DB_PASSWORD: ci-only
+
+  notify-svc:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/notify-svc
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: docker build -t orders-api apps/orders-api
+      - run: docker build -t notify-svc apps/notify-svc
+
+  terraform-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+      - run: terraform fmt -check -recursive infra
+      # -backend=false: validate needs the providers, not the state bucket.
+      - run: terraform -chdir=infra/shared init -backend=false
+      - run: terraform -chdir=infra/shared validate
+      - run: terraform -chdir=infra/env init -backend=false
+      - run: terraform -chdir=infra/env validate
+
+  terraform-plan:
+    # Skipped until the AWS account is wired up (repo variable AWS_ACCOUNT_ID).
+    # Also skipped for pull requests from forks: GitHub gives them no OIDC token, so the role cannot be assumed.
+    if: vars.AWS_ACCOUNT_ID != '' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # lets the job get an OIDC token to assume the AWS role
+      contents: read
+    strategy:
+      matrix:
+        env: [staging, prod]
+    defaults:
+      run:
+        working-directory: infra/env
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/eafoods-github-plan
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: >
+          terraform init
+          -backend-config=bucket=eafoods-tfstate-${{ vars.AWS_ACCOUNT_ID }}
+          -backend-config=key=${{ matrix.env }}/terraform.tfstate
+          -backend-config=region=${{ vars.AWS_REGION }}
+      # Account id and region come from the repo variables, so the plan matches the state it reads.
+      - run: >
+          terraform plan -input=false
+          -var-file=${{ matrix.env }}.tfvars
+          -var aws_account_id=${{ vars.AWS_ACCOUNT_ID }}
+          -var region=${{ vars.AWS_REGION }}

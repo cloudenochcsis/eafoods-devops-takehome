@@ -1,0 +1,26 @@
+name: Rollback
+
+# Run by hand: redeploys an older image through the same workflow a normal deploy uses.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to roll back
+        type: choice
+        options: [staging, production]
+        required: true
+      image_tag:
+        description: Git SHA of the last good release
+        type: string
+        required: true
+
+permissions:
+  id-token: write # lets the job get an OIDC token to assume the AWS role
+  contents: read
+
+jobs:
+  rollback:
+    uses: ./.github/workflows/deploy-env.yml
+    with:
+      environment: ${{ inputs.environment }}
+      image_tag: ${{ inputs.image_tag }}

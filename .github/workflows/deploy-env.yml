@@ -1,0 +1,107 @@
+name: Deploy to one environment
+
+# Reusable: called by deploy.yml and rollback.yml, so a rollback is the same path as a deploy.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment, staging or production
+        type: string
+        required: true
+      image_tag:
+        description: Git SHA of the images to deploy
+        type: string
+        required: true
+
+permissions:
+  id-token: write # lets the job get an OIDC token to assume the AWS role
+  contents: read
+
+jobs:
+  deploy:
+    if: vars.AWS_ACCOUNT_ID != ''
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # One deploy or rollback per environment at a time; a second one waits.
+    concurrency: deploy-${{ inputs.environment }}
+    env:
+      # GitHub calls it "production", Terraform names the resources "prod".
+      TF_ENV: ${{ inputs.environment == 'production' && 'prod' || 'staging' }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+      # Built by hand instead of with the ECR login action: deploying pulls nothing, and the prod role may not log in to ECR.
+      REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
+    steps:
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/eafoods-${{ env.TF_ENV }}-github-deploy
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Fail here, before touching ECS, if the tag was never pushed (typo in a rollback).
+      - name: Check both images exist
+        run: |
+          for svc in orders-api notify-svc; do
+            aws ecr describe-images --repository-name "eafoods/$svc" --image-ids "imageTag=$IMAGE_TAG" > /dev/null
+          done
+
+      # Start from the revision each service is running now, so only the image changes.
+      # Not "the newest in the family": that could be a failed deploy that ECS already rolled back.
+      - name: Download running task definitions
+        run: |
+          for svc in orders-api notify-svc; do
+            running=$(aws ecs describe-services --cluster "eafoods-$TF_ENV" --services "$svc" --query 'services[0].taskDefinition' --output text)
+            aws ecs describe-task-definition --task-definition "$running" --query taskDefinition > "$svc.json"
+            # Remembered so orders-api can be put back if notify-svc fails later (see the last step).
+            if [ "$svc" = orders-api ]; then echo "PREV_ORDERS_ARN=$running" >> "$GITHUB_ENV"; fi
+          done
+
+      - id: render-orders
+        uses: aws-actions/amazon-ecs-render-task-definition@8d79160660ad39c402a16e5fc7cd2a32e8f7d6b7 # v1
+        with:
+          task-definition: orders-api.json
+          container-name: orders-api
+          image: ${{ env.REGISTRY }}/eafoods/orders-api:${{ inputs.image_tag }}
+      - id: deploy-orders
+        uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b # v2
+        with:
+          task-definition: ${{ steps.render-orders.outputs.task-definition }}
+          cluster: eafoods-${{ env.TF_ENV }}
+          service: orders-api
+          wait-for-service-stability: true
+      # The ECS circuit breaker rolls a bad deploy back and the service is "stable" again, so check what is live.
+      - name: Check orders-api runs the new task definition
+        env:
+          NEW_ARN: ${{ steps.deploy-orders.outputs.task-definition-arn }}
+        run: test "$(aws ecs describe-services --cluster "eafoods-$TF_ENV" --services orders-api --query 'services[0].taskDefinition' --output text)" = "$NEW_ARN"
+
+      - id: render-notify
+        uses: aws-actions/amazon-ecs-render-task-definition@8d79160660ad39c402a16e5fc7cd2a32e8f7d6b7 # v1
+        with:
+          task-definition: notify-svc.json
+          container-name: notify-svc
+          image: ${{ env.REGISTRY }}/eafoods/notify-svc:${{ inputs.image_tag }}
+      - id: deploy-notify
+        uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b # v2
+        with:
+          task-definition: ${{ steps.render-notify.outputs.task-definition }}
+          cluster: eafoods-${{ env.TF_ENV }}
+          service: notify-svc
+          wait-for-service-stability: true
+      - name: Check notify-svc runs the new task definition
+        env:
+          NEW_ARN: ${{ steps.deploy-notify.outputs.task-definition-arn }}
+        run: test "$(aws ecs describe-services --cluster "eafoods-$TF_ENV" --services notify-svc --query 'services[0].taskDefinition' --output text)" = "$NEW_ARN"
+
+      # The two services are released as a pair. If notify-svc failed after orders-api moved, move orders-api back.
+      - name: Put orders-api back if the release did not finish
+        if: failure() && steps.deploy-orders.outcome == 'success'
+        run: |
+          aws ecs update-service --cluster "eafoods-$TF_ENV" --service orders-api --task-definition "$PREV_ORDERS_ARN" > /dev/null
+          aws ecs wait services-stable --cluster "eafoods-$TF_ENV" --services orders-api
+
+      # With zero tasks a deploy passes without starting anything (first deploy after "terraform apply -var desired_count=0").
+      - name: Warn if nothing is running
+        run: |
+          for svc in orders-api notify-svc; do
+            count=$(aws ecs describe-services --cluster "eafoods-$TF_ENV" --services "$svc" --query 'services[0].runningCount' --output text)
+            if [ "$count" = 0 ]; then echo "::warning::$svc has 0 running tasks in $TF_ENV. This deploy proved nothing; scale up before promoting."; fi
+          done

@@ -1,0 +1,55 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    # Docs and Terraform changes have nothing to deploy.
+    paths: ["apps/**", ".github/workflows/deploy*.yml"]
+
+permissions:
+  id-token: write # lets the jobs get an OIDC token to assume the AWS roles
+  contents: read
+
+jobs:
+  build-push:
+    # Skipped until the AWS account is wired up; the jobs below need this one, so they skip too.
+    if: vars.AWS_ACCOUNT_ID != ''
+    runs-on: ubuntu-latest
+    # The staging deploy role only trusts jobs that run in the "staging" environment.
+    environment: staging
+    # One build at a time, so a slow older commit cannot be deployed after a newer one.
+    concurrency: build-push
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/eafoods-staging-github-deploy
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
+      # Tag = git SHA, so every image maps to one commit and rollback can name it.
+      - name: Build and push both images
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          for svc in orders-api notify-svc; do
+            # Tags are immutable, so on a re-run the image is already there: skip it.
+            aws ecr describe-images --repository-name "eafoods/$svc" --image-ids "imageTag=$GITHUB_SHA" > /dev/null 2>&1 && continue
+            docker build -t "$REGISTRY/eafoods/$svc:$GITHUB_SHA" "apps/$svc"
+            docker push "$REGISTRY/eafoods/$svc:$GITHUB_SHA"
+          done
+
+  deploy-staging:
+    needs: build-push
+    uses: ./.github/workflows/deploy-env.yml
+    with:
+      environment: staging
+      image_tag: ${{ github.sha }}
+
+  # Manual approval: the "production" environment has required reviewers.
+  deploy-production:
+    needs: deploy-staging
+    uses: ./.github/workflows/deploy-env.yml
+    with:
+      environment: production
+      image_tag: ${{ github.sha }}

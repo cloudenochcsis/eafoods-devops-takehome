@@ -1,0 +1,34 @@
+# Local development only. The passwords below are throwaway local values, never used in AWS.
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: orders
+      MYSQL_USER: orders
+      MYSQL_PASSWORD: local-dev-only
+      MYSQL_ROOT_PASSWORD: local-dev-only-root
+    healthcheck:
+      # -h 127.0.0.1 forces TCP, which only works once MySQL has finished its first-start setup
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uorders", "-plocal-dev-only"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  orders-api:
+    build: apps/orders-api
+    environment:
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: orders
+      DB_USER: orders
+      DB_PASSWORD: local-dev-only
+    ports:
+      - "8000:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  notify-svc:
+    build: apps/notify-svc
+    ports:
+      - "3000:3000"

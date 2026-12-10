@@ -1,0 +1,3 @@
+# Django migrations declare list class attributes by design
+[lint.per-file-ignores]
+"*/migrations/*" = ["RUF012"]

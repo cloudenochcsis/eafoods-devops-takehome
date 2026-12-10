@@ -1,0 +1,13 @@
+{
+  "name": "notify-svc",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "eslint": "10.16.0"
+  }
+}
