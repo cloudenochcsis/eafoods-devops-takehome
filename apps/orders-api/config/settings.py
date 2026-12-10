@@ -27,7 +27,12 @@ if os.environ.get("DB_HOST"):
             "PASSWORD": os.environ["DB_PASSWORD"],
             # Encrypt the connection, and give up connecting after 5s when the database is unreachable
             # (this limits connecting only, not a query that stalls afterwards)
-            "OPTIONS": {"ssl_mode": "REQUIRED", "connect_timeout": 5},
+            "OPTIONS": {
+                "ssl_mode": "REQUIRED",
+                "connect_timeout": 5,
+                # RDS does not turn strict mode on by default; without it MySQL silently truncates bad data
+                "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
+            },
         }
     }
 else:
