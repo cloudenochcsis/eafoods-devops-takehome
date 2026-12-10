@@ -12,6 +12,10 @@ on:
         description: Git SHA of the images to deploy
         type: string
         required: true
+      put_back:
+        description: Put orders-api back on its previous version if notify-svc fails. Off for rollbacks, where "previous" is the bad release.
+        type: boolean
+        default: true
 
 permissions:
   id-token: write # lets the job get an OIDC token to assume the AWS role
@@ -93,15 +97,21 @@ jobs:
 
       # The two services are released as a pair. If notify-svc failed after orders-api moved, move orders-api back.
       - name: Put orders-api back if the release did not finish
-        if: failure() && steps.deploy-orders.outcome == 'success'
+        if: failure() && inputs.put_back && steps.deploy-orders.outcome == 'success'
         run: |
           aws ecs update-service --cluster "eafoods-$TF_ENV" --service orders-api --task-definition "$PREV_ORDERS_ARN" > /dev/null
           aws ecs wait services-stable --cluster "eafoods-$TF_ENV" --services orders-api
 
-      # With zero tasks a deploy passes without starting anything (first deploy after "terraform apply -var desired_count=0").
-      - name: Warn if nothing is running
+      # ECS saying "stable" is not proof: ask the app itself. APP_DOMAIN is a variable on each GitHub environment.
+      # With zero tasks (first deploy after "terraform apply -var desired_count=0") there is nothing to ask, so only warn.
+      - name: Smoke test through the load balancer
+        env:
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
         run: |
           for svc in orders-api notify-svc; do
             count=$(aws ecs describe-services --cluster "eafoods-$TF_ENV" --services "$svc" --query 'services[0].runningCount' --output text)
-            if [ "$count" = 0 ]; then echo "::warning::$svc has 0 running tasks in $TF_ENV. This deploy proved nothing; scale up before promoting."; fi
+            if [ "$count" = 0 ]; then echo "::warning::$svc has 0 running tasks in $TF_ENV. This deploy proved nothing; scale up before promoting."; exit 0; fi
           done
+          if [ -z "$APP_DOMAIN" ]; then echo "::warning::APP_DOMAIN is not set on this environment, smoke test skipped."; exit 0; fi
+          curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "https://$APP_DOMAIN/orders" > /dev/null
+          curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "https://$APP_DOMAIN/notify" > /dev/null

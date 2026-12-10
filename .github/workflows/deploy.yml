@@ -5,6 +5,8 @@ on:
     branches: [main]
     # Docs and Terraform changes have nothing to deploy.
     paths: ["apps/**", ".github/workflows/deploy*.yml"]
+  # Run by hand for the very first deploy, when the setup commit changed no app code.
+  workflow_dispatch:
 
 permissions:
   id-token: write # lets the jobs get an OIDC token to assume the AWS roles

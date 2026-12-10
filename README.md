@@ -143,7 +143,7 @@ You need an AWS account, a Route 53 hosted zone for the domain, and this reposit
 
 3. In the GitHub repository settings:
    - Add repository variables `AWS_ACCOUNT_ID` and `AWS_REGION` (`eu-west-1`). All AWS jobs are skipped while `AWS_ACCOUNT_ID` is empty.
-   - Create environments `staging` and `production`. Add required reviewers to `production`. That is the manual approval. On both environments set "Deployment branches" to `main` only, so a workflow on another branch cannot assume the deploy roles. To receive alarm emails, set `alarm_email` in the tfvars files and click the confirmation link AWS sends to that address; without both, the SNS topic delivers nothing.
+   - Create environments `staging` and `production`. Add required reviewers to `production`. That is the manual approval. On both environments set "Deployment branches" to `main` only, so a workflow on another branch cannot assume the deploy roles. Set a variable `APP_DOMAIN` on each GitHub environment (the same value as `domain_name` in its tfvars file); the deploy workflow requests `/orders` and `/notify` on it after every deploy and fails if they do not answer. To receive alarm emails, set `alarm_email` in the tfvars files and click the confirmation link AWS sends to that address; without both, the SNS topic delivers nothing.
 
 4. Apply the environment stack once per environment. The same code is used for both. Only the var file and the state key change.
 
@@ -163,13 +163,13 @@ You need an AWS account, a Route 53 hosted zone for the domain, and this reposit
    terraform apply -var-file=prod.tfvars -var desired_count=0
    ```
 
-   The first apply uses `-var desired_count=0` on purpose. No image exists in ECR yet (the first task definition points at a placeholder tag, `bootstrap`), so starting tasks now would only produce failed pulls. Then, in this order: merge to `main`, which pushes the images and deploys them to staging. Run the staging apply again without `-var desired_count=0` and check `https://<staging domain>/orders` answers. Only then approve the production deploy, and run the prod apply again without `-var desired_count=0`. With zero tasks a deploy "succeeds" without starting anything, so do not approve production before staging has served a request. Until then the "no healthy targets" alarms are in ALARM, which is correct: nothing is serving yet.
+   The first apply uses `-var desired_count=0` on purpose. No image exists in ECR yet (the first task definition points at a placeholder tag, `bootstrap`), so starting tasks now would only produce failed pulls. Then, in this order: merge to `main`, which pushes the images and deploys them to staging (if that merge changed nothing under `apps/`, start the Deploy workflow by hand from the Actions tab). Terraform is now pointed at the prod state, so run the staging `terraform init -reconfigure` from above again first. Then run the staging apply again without `-var desired_count=0` and check `https://<staging domain>/orders` answers. Only then approve the production deploy, switch back to the prod state with its `terraform init -reconfigure`, and run the prod apply again without `-var desired_count=0`. With zero tasks a deploy "succeeds" without starting anything, so do not approve production before staging has served a request. Until then the "no healthy targets" alarms are in ALARM, which is correct: nothing is serving yet.
 
 Note the naming: Terraform calls the environment `prod`. The GitHub environment is called `production`.
 
 ### Every change after that
 
-1. Open a pull request. `ci.yml` runs lint, tests, image builds, `terraform validate` and `terraform plan` for both environments.
+1. Open a pull request. `ci.yml` runs lint, tests, a vulnerability and secret scan, image builds, `terraform validate` and `terraform plan` for both environments.
 2. Merge to `main`. `deploy.yml` builds both images, tags them with the full git SHA and pushes them to ECR. Then it deploys that SHA to staging.
 3. When staging is stable, the production job waits for a reviewer to approve in the GitHub UI. After approval the same images are deployed to production. Nothing is rebuilt between staging and production.
 
@@ -179,7 +179,7 @@ Infrastructure changes are applied by hand with `terraform apply`. The pipeline 
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | pull request | ruff + Django tests, eslint + node tests, build both images (no push), terraform fmt and validate, terraform plan for staging and prod |
+| `ci.yml` | pull request | ruff + Django tests, eslint + node tests, Trivy scan (critical and high), build both images (no push), terraform fmt and validate, terraform plan for staging and prod |
 | `deploy.yml` | push to `main` | build and push images, deploy to staging, wait for approval, deploy to production |
 | `deploy-env.yml` | called by `deploy.yml` and `rollback.yml` | check the image tag exists in ECR, then for each service: fetch the task definition the service is running now, swap the image, deploy, wait until the service is stable. After each service, check the new revision is the one running, because the circuit breaker may have rolled it back |
 | `rollback.yml` | manual | calls `deploy-env.yml` with an environment and an older git SHA |
@@ -208,7 +208,7 @@ IAM roles:
 | orders-api execution role | ECS, when starting the task | pull from `eafoods/orders-api`, write to its own log group, read the one database secret |
 | notify-svc execution role | ECS, when starting the task | pull from `eafoods/notify-svc`, write to its own log group |
 | `eafoods-<environment>-github-deploy` | deploy and rollback workflows, only from the matching GitHub environment | check an image tag exists, register task definitions (not limited by family: staging and prod share one account, so separate accounts would be the real isolation), update its own two services, pass the two execution roles to ECS. Only the staging role may push images |
-| `eafoods-github-plan` | pull request plans | AWS managed `ReadOnlyAccess`, plus the lock objects of the staging and prod states |
+| `eafoods-github-plan` | pull request plans | AWS managed `ReadOnlyAccess`, the lock objects of the staging and prod states, and read on the two database password secrets (plan refreshes them) |
 
 Other points:
 

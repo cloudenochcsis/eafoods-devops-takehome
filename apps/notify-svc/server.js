@@ -22,6 +22,8 @@ const server = http.createServer((req, res) => {
 
 // Keep idle connections open longer than the ALB does (60s), or the ALB reuses a closed one and returns 502
 server.keepAliveTimeout = 65000;
+// Node wants the header timeout above the keep-alive timeout (its default is 60s)
+server.headersTimeout = 66000;
 
 // Listen only when run directly, so the test can start the server on a random port
 if (require.main === module) {

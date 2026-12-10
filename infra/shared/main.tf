@@ -130,6 +130,22 @@ resource "aws_iam_role_policy_attachment" "github_plan_read_only" {
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
+# Plan refreshes the database password secret, and ReadOnlyAccess does not include reading secret values.
+# Trade-off: a pull request run can read the database password. The database is only reachable from inside the VPC.
+resource "aws_iam_role_policy" "github_plan_read_db_secret" {
+  name = "read-db-secret"
+  role = aws_iam_role.github_plan.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "secretsmanager:GetSecretValue"
+      Resource = "arn:aws:secretsmanager:${var.region}:${var.aws_account_id}:secret:eafoods-*-db-password-*"
+    }]
+  })
+}
+
 resource "aws_iam_role_policy" "github_plan_state_lock" {
   name = "state-lock"
   role = aws_iam_role.github_plan.id
